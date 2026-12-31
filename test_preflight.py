@@ -54,6 +54,40 @@ class Preflight(unittest.TestCase):
         report = json.loads(self.run_cli("--suffix", "csv", "--json").stdout)
         self.assertEqual([x["path"] for x in report["findings"]], ["exports/data.CSV"])
 
+    def test_compare_cp932_strict_classifications_AND_preserves_files(self):
+        fixtures = {
+            "box.def": ("TITLE:" + "\u6d41\u884c\u97f3\u4e50").encode("utf-8"),
+            "legacy.tja": ("TITLE:" + "\u65e5\u672c").encode("cp932"),
+            "ambiguous.tja": b"TITLE:caf\xc3\xa9",
+            "ascii.tja": b"TITLE:plain",
+            "bom.tja": b"\xef\xbb\xbfTITLE:plain",
+            "bad-bom.tja": b"\xef\xbb\xbf\xff",
+            "neither.tja": b"\x81",
+        }
+        for name, raw in fixtures.items():
+            self.put(name, raw)
+        result = self.run_cli("--suffix", "tja", "--suffix", "def", "--compare-cp932", "--json")
+        self.assertEqual(result.returncode, 1)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["checked"], 7)
+        expected = {
+            "box.def": "utf8-only", "legacy.tja": "cp932-only",
+            "ambiguous.tja": "ambiguous", "ascii.tja": "same-text",
+            "bom.tja": "utf8-bom", "bad-bom.tja": "invalid-utf8-bom",
+            "neither.tja": "neither",
+        }
+        self.assertEqual({row["path"]: row["classification"] for row in report["cp932_comparison"]}, expected)
+        for name, raw in fixtures.items():
+            self.assertEqual((self.root / name).read_bytes(), raw)
+
+    def test_comparison_is_opt_in_and_keeps_utf8_exit_code(self):
+        self.put("ambiguous.tja", b"\xc3\xa9")
+        normal = self.run_cli("--suffix", "tja", "--json")
+        self.assertEqual(json.loads(normal.stdout), {"checked": 1, "findings": []})
+        compared = self.run_cli("--suffix", "tja", "--compare-cp932")
+        self.assertEqual(compared.returncode, 0)
+        self.assertIn('"ambiguous.tja": ambiguous', compared.stdout)
+
     def test_missing_root_is_usage_error(self):
         result = subprocess.run([sys.executable, str(CLI), str(self.root / "missing")],
                                 capture_output=True, text=True)
